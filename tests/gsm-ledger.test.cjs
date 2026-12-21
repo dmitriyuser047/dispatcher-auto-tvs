@@ -348,6 +348,48 @@ test('stationary vehicles remain in the act with zeros, gas vehicles remain excl
   assert.equal(JSON.stringify(db), before);
 });
 
+test('draft shows a stationary vehicle at home without copying fuel held by a different organization', () => {
+  const db = base();
+  record(db, 'r', '2026-07-29', 35, 0);
+  purchase(db, 'p', 'r', '2026-07-29', 35, '222222');
+  ctx.inputData = db;
+  vm.runInContext('data=inputData;gsmOrg="A";gsmFuel="";fpMonth="2026-08";gsmActDate="2026-08-31"', ctx);
+  const full = ledger(db);
+  const model = ctx.TvsWriteoffEngine.prepare(db, { month:'2026-08', org:'A', date:'2026-08-31' });
+  const original = JSON.stringify([db, model]);
+  const draft = ctx.gsmWriteoffWorkbook(model, true);
+  const rows = actDataRows(draft);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0][2], 'RECEIVER');
+  for (const column of [11, 13, 19, 21, 23]) assert.equal(rows[0][column], 0);
+  assert.ok(actRows(draft).some(row => /Машин в черновике — 1.*Без пробега по журналу — 1/.test(row[0])));
+  const sheet = draft.Sheets['Акт списания ГСМ'];
+  const km = sheet['L' + (actRows(draft).findIndex(row => row[2] === 'RECEIVER') + 1)];
+  assert.equal(km.t, 'n');
+  assert.equal(km.z, '0" км"');
+  assert.equal(ctx.gsmActRows(full, 'A', 'ДТ').length, 0);
+  const combined = ctx.gsmActRows(full, '', '').filter(row => row.vehicleId === 'v');
+  assert.equal(combined.length, 2);
+  assert.equal(combined.find(row => row.org === 'B').end, 35);
+  assert.equal(combined.find(row => row.org === 'A').end, 0);
+  assert.equal(JSON.stringify([db, model]), original);
+});
+
+test('a positive trip funded by another organization never adds a second home row', () => {
+  const db = base();
+  record(db, 'r', '2026-08-02', 35, 15);
+  purchase(db, 'p', 'r', '2026-08-02', 35, '222222');
+  ctx.inputData = db;
+  vm.runInContext('data=inputData;gsmOrg="";gsmFuel=""', ctx);
+  const full = ledger(db);
+  assert.equal(ctx.gsmActRows(full, 'A', '').length, 0);
+  const receiver = ctx.gsmActRows(full, '', '').filter(row => row.vehicleId === 'v');
+  assert.equal(receiver.length, 1);
+  assert.equal(receiver[0].org, 'B');
+  assert.equal(receiver[0].km, 150);
+  assert.equal(receiver[0].issued, 35);
+});
+
 test('an exported file preserves the original merged headings and numeric totals after readback', () => {
   const db = base(); record(db, 'r', '2026-08-01', 30, 10); purchase(db, 'p', 'r', '2026-08-01', 30, '111111');
   ctx.inputData = db; vm.runInContext('data=inputData', ctx);
