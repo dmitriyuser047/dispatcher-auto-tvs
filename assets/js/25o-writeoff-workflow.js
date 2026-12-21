@@ -38,9 +38,14 @@ function gsmWriteoffBasis(model) {
   (model.consumption || []).forEach(row => { const source = Object.hasOwn(totals, row.source) ? row.source : 'missing'; totals[source] += gsmNumber(row.qty); });
   return totals;
 }
-function gsmWriteoffWorkspaceHtml() {
-  let model;
-  try { model = gsmWriteoffModel(); }
+function gsmWriteoffDraftRoster(model, ledger) {
+  const { from, to, org, grade } = model.scope;
+  const full = ledger || gsmPreparedWorkspace()?.ledger || gsmBuildLedger(data, { from, to });
+  return gsmActRoster(full, org, grade, data, model.rows);
+}
+function gsmWriteoffWorkspaceHtml(ledger) {
+  let model, roster;
+  try { model = gsmWriteoffModel(); roster = gsmWriteoffDraftRoster(model, ledger); }
   catch (error) { return '<section class="gsm-writeoff-intro"><h3>Списание ГСМ</h3><p>Выберите один месяц, организацию и топливо для подготовки акта.</p><p class="gsm-error" role="status">' + fpEsc(error.message) + '</p></section>'; }
   const errors = model.issues.filter(issue => issue.severity === 'error'), warnings = model.issues.filter(issue => issue.severity !== 'error');
   const basis = gsmWriteoffBasis(model), docs = gsmWriteoffDocs(), canPost = model.canPost && gsmWriteoffCanWrite();
@@ -48,14 +53,16 @@ function gsmWriteoffWorkspaceHtml() {
   const issues = model.issues.slice(0, 20).map(issue => '<li><strong>' + fpEsc(issue.severity === 'error' ? 'Ошибка' : 'Проверить') + '</strong> · ' +
     fpEsc([issue.date && fmtDate(issue.date), issue.vehicleId != null ? fpVehicleTitle(gsmVehicle(issue.vehicleId)) : '', issue.org, issue.grade].filter(Boolean).join(' · ')) +
     '<p>' + fpEsc(issue.message || issue.title || issue.code) + '</p>' + gsmWriteoffIssueLinks(issue) + '</li>').join('');
-  const rows = model.rows.map(row => {
+  const rows = roster.rows.map(row => {
     const movements = (model.consumption || []).filter(item => item.vehicleId === row.vehicleId && gsmOrgKey(item.org) === gsmOrgKey(row.org) && item.grade === row.grade);
     const sources = [...new Set(movements.filter(item => item.qty || item.km).map(item => gsmConsumptionSourceLabel(item.source)))];
     const broken = errors.some(issue => issue.vehicleId === row.vehicleId && (!issue.grade || issue.grade === row.grade));
-    return '<tr data-writeoff-vehicle="' + fpEsc(row.vehicleId) + '"><td><strong>' + fpEsc(fpVehicleTitle(row.vehicle)) + '</strong><small>' + fpEsc(row.org) + '</small></td>' + gsmCell(row.grade) +
+    const mileage = roster.withMileage.has(row.vehicleId) ? '' : '<small>Без пробега по журналу</small>';
+    return '<tr data-writeoff-vehicle="' + fpEsc(row.vehicleId) + '"><td><strong>' + fpEsc(fpVehicleTitle(row.vehicle)) + '</strong><small>' + fpEsc(row.org) + '</small>' + mileage + '</td>' + gsmCell(row.grade) +
       ['start', 'issued', 'spent', 'correction', 'end'].map(key => '<td class="gsm-number' + (key === 'end' && row.end < -GSM_EPS ? ' gsm-error' : '') + '">' + fpNum(row[key], 3) + '</td>').join('') +
       '<td><span class="gsm-writeoff-state' + (broken ? ' is-error' : '') + '">' + (broken ? 'Нужна сверка' : 'Рассчитано') + '</span><small>' + fpEsc(sources.join(' · ') || 'Движений нет') + '</small></td>' +
-      '<td><button type="button" class="btn btn-ghost btn-sm" data-writeoff-action="details" onclick="gsmWriteoffDetails(' + [row.vehicleId, row.org, row.grade].map(gsmArg).join(',') + ')">Основание</button></td></tr>';
+      (row.rosterOnly ? '<td><small>Только в черновике по месту закрепления</small></td></tr>' :
+      '<td><button type="button" class="btn btn-ghost btn-sm" data-writeoff-action="details" onclick="gsmWriteoffDetails(' + [row.vehicleId, row.org, row.grade].map(gsmArg).join(',') + ')">Основание</button></td></tr>');
   });
   return '<section class="gsm-writeoff" aria-label="Подготовка списания"><div class="gsm-writeoff-intro"><div><h3>Списание ГСМ</h3><p>Подготовка → проверка источников → проведение → сохранённый акт.</p></div><span class="gsm-writeoff-state' + (errors.length ? ' is-error' : '') + '" role="status">' +
     (errors.length ? 'Проведение заблокировано · ' + errors.length : 'Расчёт готов к проверке') + '</span></div>' +
@@ -66,6 +73,7 @@ function gsmWriteoffWorkspaceHtml() {
     (!gsmWriteoffCanWrite() ? '<p class="gsm-status">' + (gsmWriteoffStorageReady() ? 'Проведение недоступно для текущих прав доступа.' : 'Для проведения требуется хранилище с поддержкой сохранённых актов. Доступна подготовка черновика.') + '</p>' : '') +
     (issues ? '<details class="gsm-writeoff-checks"' + (errors.length ? ' open' : '') + '><summary>Проверка источников · ошибок ' + errors.length + ', предупреждений ' + warnings.length + '</summary><ul>' + issues + '</ul>' +
       (model.issues.length > 20 ? '<p>Показано 20 из ' + model.issues.length + ' замечаний.</p>' : '') + '<button type="button" class="btn btn-ghost btn-sm" onclick="gsmOpenDiagnostics()">Открыть проверку ГСМ</button></details>' : '') +
+    '<p class="gsm-status">' + fpEsc(gsmActRosterSummary(roster.rows, roster.withMileage)) + '</p>' +
     gsmTable(['Машина / организация', 'Топливо', 'Начало, л', 'Приход, л', 'К списанию, л', 'Корректировка ±, л', 'Конец, л', 'Проверка / основание', ''], rows) +
     '<section class="gsm-writeoff-registry" aria-label="Сохранённые акты"><h3>Сохранённые акты <span>' + docs.length + '</span></h3><p class="gsm-status">Выгрузка проведённого акта использует сохранённый снимок. Аннулированные акты остаются в истории.</p>' +
     (docs.length ? docs.map(doc => '<article class="gsm-writeoff-document"><div><strong>Акт № ' + fpEsc(doc.number) + '</strong><span class="gsm-writeoff-state' + (doc.status === 'void' ? ' is-void' : '') + '">' + (doc.status === 'void' ? 'Аннулирован' : 'Проведён') + '</span><p>' + fpEsc([doc.scope.org || 'Все организации', doc.scope.grade || 'Все марки топлива', fmtDate(doc.date)].join(' · ')) + '</p><small>' + fpEsc(gsmWriteoffActorName(doc.postedBy)) + ' · ' + fpEsc(new Date(doc.postedAt).toLocaleString('ru-RU')) + '</small>' +
@@ -196,6 +204,7 @@ async function gsmVoidWriteoff(event) {
 function gsmWriteoffWorkbook(doc, draft) {
   const sourceData = { vehicles:doc.snapshot.vehicles, records:doc.snapshot.records };
   const wb = gsmActWorkbook(doc.snapshot.ledger, doc.scope.org, { sourceData, issues:doc.issues, draft:!!draft, voided:doc.status === 'void', voidReason:doc.voidReason,
+    roster:draft ? gsmWriteoffDraftRoster(doc) : { rows:doc.snapshot.ledger.rows },
     actNo:doc.number || gsmActNo, actDate:doc.date || gsmActDateValue(), fuelGrade:doc.scope.grade });
   gsmExportSheet(wb, 'Паспорт акта', [['Поле','Значение'], ['Статус',doc.status === 'void' ? 'Аннулирован' : draft ? 'Черновик' : 'Проведён'],
     ['Идентификатор',doc.id ?? ''], ['Номер',doc.number || ''], ['Период',doc.scope.month], ['Организация',doc.scope.org || 'Все организации'], ['Топливо',doc.scope.grade || 'Все марки'],

@@ -94,16 +94,43 @@ function gsmAppendReconciliation(wb, ledger, org, grade, sourceData, issues) {
   gsmAppendConsumptionBasis(wb, ledger, org, grade, undefined, sourceData);
 }
 function gsmActRows(ledger, org, grade, sourceData) {
+  return gsmActRoster(ledger, org, grade, sourceData).rows;
+}
+// Для месячного черновика расчёт уже отобран по организации и марке.
+// Наличие пробега и строк по месту закрепления проверяем по полному журналу.
+function gsmActRoster(ledger, org, grade, sourceData, selectedRows) {
   const eligible = v => v && ['diesel', 'gasoline'].includes(gsmFamily(gsmVehicleGrade(v)));
-  const rows = ledger.rows.filter(r => eligible(r.vehicle)).slice();
-  const represented = new Set(ledger.rows.map(r => r.vehicleId));
-  // Стоящие машины сохраняются в старом бланке, но не создают движения в расчёте.
-  ((sourceData || data).vehicles || []).filter(v => eligible(v) && !represented.has(v.id)).forEach(v => {
+  const visible = r => (!org || gsmOrgKey(r.org) === gsmOrgKey(org)) && (!grade || r.grade === grade);
+  const rows = (selectedRows || ledger.rows).filter(r => eligible(r.vehicle) && visible(r));
+  const withMileage = new Set(), owners = new Map();
+  for (const r of ledger.journal || []) if (gsmNumber(r.km) > 0) withMileage.add(r.vehicleId);
+  function remember(r) {
+    if (gsmNumber(r.km) > 0) withMileage.add(r.vehicleId);
+    if (!owners.has(r.vehicleId)) owners.set(r.vehicleId, new Set());
+    owners.get(r.vehicleId).add(gsmOrgKey(r.org));
+  }
+  ledger.rows.forEach(remember);
+  if (selectedRows) rows.forEach(remember);
+  for (const v of (sourceData || data).vehicles || []) {
+    if (!eligible(v)) continue;
+    const present = owners.get(v.id);
+    if (present && (!ledger.to || withMileage.has(v.id))) continue;
     const owner = gsmVehicleOrgAt(v, ledger.to) || GSM_UNKNOWN_ORG;
-    rows.push({ vehicle: v, vehicleId: v.id, org: owner, grade: gsmVehicleGrade(v), providers: {},
-      start: 0, issued: 0, spent: 0, idle: 0, norm: 0, km: 0, glonass: 0, end: 0, correction: 0 });
-  });
-  return rows.filter(r => (!org || gsmOrgKey(r.org) === gsmOrgKey(org)) && (!grade || r.grade === grade));
+    if (present && (owner === GSM_UNKNOWN_ORG || present.has(gsmOrgKey(owner)))) continue;
+    const row = { vehicle: v, vehicleId: v.id, org: owner, grade: gsmVehicleGrade(v), providers: {},
+      start: 0, issued: 0, spent: 0, idle: 0, norm: 0, km: 0, glonass: 0, end: 0, correction: 0, rosterOnly: true };
+    if (!visible(row)) continue;
+    if (ledger.to && v.fuelAccounting && !fuelAccountingIncludes('vehicles', v, ledger.to)) continue;
+    // Остатки и движения по чужой карте остаются у исходной организации.
+    rows.push(row);
+    remember(row);
+  }
+  return { rows, withMileage };
+}
+function gsmActRosterSummary(rows, withMileage) {
+  const ids = new Set(rows.map(row => row.vehicleId));
+  const idle = [...ids].filter(id => !withMileage.has(id)).length;
+  return 'Машин в черновике — ' + ids.size + '   ·   Без пробега по журналу — ' + idle;
 }
 function gsmActSupplierSplit(providers, issued) {
   const patterns = [/газпром/i, /волга/i, /спс/i, /наличк|наличн|cash/i];
@@ -165,7 +192,7 @@ function gsmActPeriod(from, to) {
 function gsmActWorkbook(ledger, org, opts) {
   opts = opts || {};
   const sourceData = opts.sourceData || data;
-  const rows = gsmActRows(ledger, org, opts.fuelGrade, sourceData);
+  const { rows, withMileage } = opts.roster || gsmActRoster(ledger, org, opts.fuelGrade, sourceData);
   const errors = (opts.issues || gsmRelevantIssues(ledger, org, opts.fuelGrade, sourceData)).filter(issue => issue.severity === 'error');
   const organizations = [...new Map(rows.map(r => [gsmOrgKey(r.org), r.org])).values()].sort((a, b) => a.localeCompare(b, 'ru'));
   const wb = XLSX.utils.book_new(), ws = { '!merges': [], '!rows': [] };
@@ -222,7 +249,8 @@ function gsmActWorkbook(ledger, org, opts) {
     line('_______________ / ______________ /', ST.appr, 14, 18);
     line('Акт списания ГСМ по ' + owner + ' за ' + gsmActPeriod(ledger.from, ledger.to), ST.title, 22);
     if (opts.actNo) line('Акт № ' + opts.actNo + '   ·   Дата составления: ' + fmtDate(opts.actDate || ''), ST.center, 14);
-    line('', {}, 4);
+    if (opts.draft) line(gsmActRosterSummary(orgRows, withMileage), ST.center, 16);
+    else line('', {}, 4);
     const h1 = n, h2 = n + 1;
     for (let r = h1; r <= h2; r++) for (let c = 0; c <= 25; c++) put(r, c, '', ST.head);
     const vh = (c, label) => { put(h1, c, label, ST.head); merge(h1, c, h2, c); };
@@ -261,6 +289,7 @@ function gsmActWorkbook(ledger, org, opts) {
           eco < 0 ? P.redPale : eco > 0 ? P.greenPale : bg, { horizontal: 'right', vertical: 'center', indent: 1 }, border('thin', P.gray3));
         put(n, c, value, s);
         if (typeof value === 'number' && c >= 11 && c <= 24) ws[XLSX.utils.encode_cell({ r: n, c })].z = c <= 12 ? '0.###' : '0.000';
+        if (opts.draft && c === 11 && value === 0 && !withMileage.has(v.id)) ws[XLSX.utils.encode_cell({ r: n, c })].z = '0" км"';
         if (c >= 11 && c <= 24) totals[c] += gsmNumber(value);
       });
       if (consumption.some(row => row.vehicleId === v.id && row.source === 'measurement')) measuredPlates.add(v.plate);

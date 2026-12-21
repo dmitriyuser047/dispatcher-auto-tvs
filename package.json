@@ -1,6 +1,6 @@
 {
   "name": "dispetcherizaciya-avto",
-  "version": "3.5.43",
+  "version": "3.5.44",
   "author": "ООО Технрайз Велл Сервис",
   "description": "Диспетчеризация авто группы компаний ООО Технрайз Велл Сервис",
   "main": "electron/main.js",
@@ -112,6 +112,9 @@
     "tesseract.js-core": "7.0.0"
   },
   "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5"
+    },
     "uuid": "^11.1.1"
   }
 }
