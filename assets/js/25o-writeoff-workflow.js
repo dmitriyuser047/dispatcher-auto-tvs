@@ -53,7 +53,7 @@ function gsmWriteoffWorkspaceHtml(ledger) {
   const issues = model.issues.slice(0, 20).map(issue => '<li><strong>' + fpEsc(issue.severity === 'error' ? 'Ошибка' : 'Проверить') + '</strong> · ' +
     fpEsc([issue.date && fmtDate(issue.date), issue.vehicleId != null ? fpVehicleTitle(gsmVehicle(issue.vehicleId)) : '', issue.org, issue.grade].filter(Boolean).join(' · ')) +
     '<p>' + fpEsc(issue.message || issue.title || issue.code) + '</p>' + gsmWriteoffIssueLinks(issue) + '</li>').join('');
-  const rows = roster.rows.map(row => {
+  const rows = gsmActSortRows(roster.rows).map(row => {
     const movements = (model.consumption || []).filter(item => item.vehicleId === row.vehicleId && gsmOrgKey(item.org) === gsmOrgKey(row.org) && item.grade === row.grade);
     const sources = [...new Set(movements.filter(item => item.qty || item.km).map(item => gsmConsumptionSourceLabel(item.source)))];
     const broken = errors.some(issue => issue.vehicleId === row.vehicleId && (!issue.grade || issue.grade === row.grade));

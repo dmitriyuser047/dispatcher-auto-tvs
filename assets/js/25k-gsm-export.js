@@ -132,6 +132,18 @@ function gsmActRosterSummary(rows, withMileage) {
   const idle = [...ids].filter(id => !withMileage.has(id)).length;
   return 'Машин в черновике — ' + ids.size + '   ·   Без пробега по журналу — ' + idle;
 }
+// Сортируем только представление. Номера в карточках и снимок акта не меняются.
+function gsmActSortRows(rows) {
+  const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+  return rows.map(row => {
+    const raw = String(row.vehicle.plate || '').trim();
+    const plate = plateKey(raw).match(/^(?:АС)?([А-Я]\d{3}[А-Я]{2})(\d{2,3})?/);
+    // Учитываем регион только при совпадении номера. Подпись после номера пропускаем.
+    return { row, org: gsmOrgKey(row.org), group: plate ? 0 : raw ? 1 : 2,
+      number: plate ? plate[1] : raw, region: Number(plate?.[2] || 0) };
+  }).sort((a, b) => a.org.localeCompare(b.org, 'ru') || a.group - b.group ||
+    collator.compare(a.number, b.number) || a.region - b.region).map(item => item.row);
+}
 function gsmActSupplierSplit(providers, issued) {
   const patterns = [/газпром/i, /волга/i, /спс/i, /наличк|наличн|cash/i];
   const buckets = Array.from({ length: 5 }, () => ({ qty: 0, providers: [] }));
@@ -192,7 +204,8 @@ function gsmActPeriod(from, to) {
 function gsmActWorkbook(ledger, org, opts) {
   opts = opts || {};
   const sourceData = opts.sourceData || data;
-  const { rows, withMileage } = opts.roster || gsmActRoster(ledger, org, opts.fuelGrade, sourceData);
+  const roster = opts.roster || gsmActRoster(ledger, org, opts.fuelGrade, sourceData);
+  const rows = gsmActSortRows(roster.rows), withMileage = roster.withMileage;
   const errors = (opts.issues || gsmRelevantIssues(ledger, org, opts.fuelGrade, sourceData)).filter(issue => issue.severity === 'error');
   const organizations = [...new Map(rows.map(r => [gsmOrgKey(r.org), r.org])).values()].sort((a, b) => a.localeCompare(b, 'ru'));
   const wb = XLSX.utils.book_new(), ws = { '!merges': [], '!rows': [] };
@@ -232,8 +245,7 @@ function gsmActWorkbook(ledger, org, opts) {
   });
   periodRecords.forEach(list => list.sort((a, b) => a.date.localeCompare(b.date)));
   organizations.forEach((owner, section) => {
-    const orgRows = rows.filter(r => gsmOrgKey(r.org) === gsmOrgKey(owner)).sort((a, b) =>
-      (a.vehicle.object || '\uffff').localeCompare(b.vehicle.object || '\uffff', 'ru'));
+    const orgRows = rows.filter(r => gsmOrgKey(r.org) === gsmOrgKey(owner));
     if (section) line('', {}, 10);
     const count = errors.filter(issue => gsmExportIssueVisible(issue, owner, opts.fuelGrade)).length;
     if (opts.voided) {

@@ -390,6 +390,37 @@ test('a positive trip funded by another organization never adds a second home ro
   assert.equal(receiver[0].issued, 35);
 });
 
+test('act XLSX orders active and idle vehicles by plate within each organization and preserves printed labels', () => {
+  const expected = ['А 951 АВ/16', 'AC K 008 AP 116', 'К008АР716', 'ас к 008 сх 16', 'К-205-АА', 'АС Н 001 АА (старый номер А 001 АА)', 'Х009ТМ', 'Техника 2', ''];
+  const db = base();
+  db.vehicles = expected.map((plate, i) => ({ ...db.vehicles[0], id:'id' + i, plate, object:'Участок ' + (9 - i) })).reverse();
+  db.vehicles.unshift({ ...db.vehicles[0], id:'other', plate:'А001АА', org:'B' });
+  db.fuelCards = [];
+  record(db, 'trip', '2026-08-03', 0, 7, { vehicleId:'id4' });
+  const full = ledger(db), before = JSON.stringify([db, full]);
+  const wb = ctx.gsmActWorkbook(full, '', { sourceData:db, draft:true });
+  const bytes = ctx.XLSX.write(wb, { type:'buffer', bookType:'xlsx' });
+  const rows = actDataRows(ctx.XLSX.read(bytes, { type:'buffer' }));
+  assert.deepEqual(Array.from(rows, r => r[2]), [...expected.map(plate => plate || '—'), 'А001АА']);
+  assert.deepEqual(Array.from(rows, r => r[0]), [1,2,3,4,5,6,7,8,9,1]);
+  assert.equal(rows[4][11], 70);
+  assert.equal(JSON.stringify([db, full]), before);
+});
+
+test('saved act exports sort the snapshot without reordering it or using current plates', () => {
+  const db = base();
+  db.vehicles = ['Х 100 АЕ', 'АС Р 012 АА', 'Е 999 РТ'].map((plate, i) =>
+    ({ ...db.vehicles[0], id:'v' + i, plate, object:String(i), fuelBalance:50 }));
+  db.fuelCards = [];
+  db.vehicles.forEach((v, i) => record(db, 'r' + i, '2026-08-02', 0, i + 1, { vehicleId:v.id }));
+  const doc = ctx.TvsWriteoffEngine.prepare(db, { month:'2026-08', org:'A', date:'2026-08-31' });
+  const before = JSON.stringify(doc);
+  const wb = ctx.gsmWriteoffWorkbook(doc, false);
+  assert.deepEqual(Array.from(actDataRows(wb), row => row[2]), ['Е 999 РТ', 'АС Р 012 АА', 'Х 100 АЕ']);
+  assert.deepEqual(Array.from(actDataRows(wb), row => row[11]), [30, 20, 10]);
+  assert.equal(JSON.stringify(doc), before);
+});
+
 test('an exported file preserves the original merged headings and numeric totals after readback', () => {
   const db = base(); record(db, 'r', '2026-08-01', 30, 10); purchase(db, 'p', 'r', '2026-08-01', 30, '111111');
   ctx.inputData = db; vm.runInContext('data=inputData', ctx);
